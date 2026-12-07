@@ -1092,6 +1092,8 @@ class Agent:
         """The secret for the next call and which credential it is: "chatgpt", "google", "api_key" or "none"."""
         if self.provider.name == _providers.COPILOT:
             return None, "copilot"
+        if self.provider.name == _providers.CLAUDE_CODE:
+            return None, "claude-plan"
         mode = str(self.cfg.get("auth") or "auto")
         if mode == "google":
             return _auth.google_token(force_refresh), "google"
@@ -1220,6 +1222,8 @@ class Agent:
             return f"No answer from {host}{retried}: {detail}"
         if status == 401 and self.provider.name == _providers.COPILOT:
             return "GitHub Copilot sign-in was not accepted. Run `freehand login copilot` to sign in again."
+        if status == 401 and self.provider.name == _providers.CLAUDE_CODE:
+            return "Claude Code's sign-in was not accepted. Run `freehand login claude` to sign in again."
         if status == 401:
             fix = (f"Run {self.login_hint} to sign in again." if chatgpt else
                    f"Check the key in ${env}, or save a new one with {self.login_hint}.")

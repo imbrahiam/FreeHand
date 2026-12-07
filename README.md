@@ -79,6 +79,7 @@ already have uv, the same thing is `uv tool install --python 3.12 git+https://gi
 
 ```bash
 freehand login            # Continue with ChatGPT (Plus or Pro); or an API key: freehand login openai | anthropic
+freehand login claude     # your Claude Pro or Max plan, through Claude Code (docs/claude.md)
 cd your/project
 freehand                  # interactive session in this directory
 freehand -c               # continue the last session here

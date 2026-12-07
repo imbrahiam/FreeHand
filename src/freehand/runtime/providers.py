@@ -47,6 +47,7 @@ except ImportError:                    # run as a script (container mode)
     from calltrace import mark_cache_points  # noqa: E402
 
 COPILOT = "copilot"
+CLAUDE_CODE = "claude-code"       # a Claude Pro or Max plan, through the signed-in Claude Code CLI
 RESPONSES, ANTHROPIC, CHAT = "openai-responses", "anthropic", "openai-chat"
 
 
@@ -1554,7 +1555,75 @@ class Copilot(Chat):
             agent._resp = None
 
 
-PROVIDERS = {RESPONSES: Responses, CHAT: Chat, ANTHROPIC: Anthropic, COPILOT: Copilot}
+class ClaudeCode(Anthropic):
+    """A Claude plan through the person's own Claude Code CLI. The transcript is the Anthropic Messages one, so /model
+    can move between this and the API; the call itself goes through `claude -p` (see claudecode.py)."""
+
+    name = CLAUDE_CODE
+    api_base = "https://claude.ai"
+    api_key_env = ""
+
+    def add_note(self, agent: Any, text: str) -> None:
+        # A resumed Claude Code session has no mid-conversation system messages: notes are user text.
+        agent.items.append(self.note(text))
+
+    def send(self, agent: Any, token: str | None, kind: str) -> dict[str, Any]:
+        try:
+            from . import claudecode
+        except ImportError:
+            import claudecode
+        cfg = agent.cfg
+        if cfg.get("gateway") or cfg.get("request_extra") or cfg.get("max_output_tokens"):
+            raise HTTPStatusError(400, "Claude plan sessions go through Claude Code; gateways, request_extra and "
+                                  "max_output_tokens are not supported.")
+        exe = claudecode.binary()
+        if not exe:
+            raise HTTPStatusError(400, claudecode.INSTALL)
+        messages = self.materialize_images(self.sendable(agent.items), cfg.get("workdir") or os.getcwd())
+        body = {"model": cfg["model"], "system": agent.prompt, "messages": messages, "tools": agent.tools}
+        agent.sending(body, "messages")
+        agent._last_transport = "claude-code"
+
+        def emit(event: str, data: dict[str, Any]) -> None:
+            agent._response_started = True
+            agent._on_stream(event, data)
+
+        class Handle:                     # what agent.cancel() closes while a call is under way
+            proc: Any = None
+
+            def close(self) -> None:
+                if self.proc is not None:
+                    claudecode.stop(self.proc)
+        handle = Handle()
+        agent._resp = handle
+
+        def started(proc: Any) -> None:
+            handle.proc = proc
+        try:
+            data = claudecode.call(exe=exe, model=cfg["model"], prompt=agent.prompt, messages=messages,
+                                   tools=agent.tools, effort=cfg.get("reasoning_effort"),
+                                   cwd=str(cfg.get("workdir") or os.getcwd()), timeout=response_timeout(agent),
+                                   emit=emit, check=agent._check_cancel, started=started)
+        except claudecode.ClaudeCodeError as exc:
+            agent._check_cancel()
+            raise HTTPStatusError(exc.status, json.dumps({"error": {"message": str(exc)}})) from None
+        finally:
+            agent._resp = None
+        u = data.get("usage") or {}
+        read, written = int(u.get("cache_read_input_tokens") or 0), int(u.get("cache_creation_input_tokens") or 0)
+        stop = data.get("stop_reason")
+        return {"output": data.get("content") or [], "model": data.get("model"), "stop_reason": stop,
+                "status": "incomplete" if stop in ("max_tokens", "model_context_window_exceeded") else "completed",
+                "incomplete_details": {"reason": stop} if stop in ("max_tokens", "refusal",
+                                                                   "model_context_window_exceeded") else None,
+                "refusal": {"type": "refusal"} if stop == "refusal" else None,
+                "usage": {"input_tokens": int(u.get("input_tokens") or 0) + read + written,
+                          "input_tokens_details": {"cached_tokens": read, "cache_write_tokens": written},
+                          "output_tokens": int(u.get("output_tokens") or 0),
+                          "output_tokens_details": {"reasoning_tokens": 0}}}
+
+
+PROVIDERS = {RESPONSES: Responses, CHAT: Chat, ANTHROPIC: Anthropic, COPILOT: Copilot, CLAUDE_CODE: ClaudeCode}
 
 
 # ---- switching APIs mid-session (/model across Responses, Anthropic Messages and Chat Completions) ----------------- #
@@ -1763,9 +1832,11 @@ def convert(items: list[dict[str, Any]], src: str, dst: str) -> list[dict[str, A
     """*items* in the transcript format of *dst*, or None when *src* or *dst* is unknown."""
     if src == dst and src in PROVIDERS:
         return items
-    to_resp = {RESPONSES: lambda x: x, ANTHROPIC: to_responses,
+    if {src, dst} == {ANTHROPIC, CLAUDE_CODE}:      # the same Messages transcript, sent two ways
+        return items
+    to_resp = {RESPONSES: lambda x: x, ANTHROPIC: to_responses, CLAUDE_CODE: to_responses,
                CHAT: chat_to_responses, COPILOT: chat_to_responses}.get(src)
-    from_resp = {RESPONSES: lambda x: x, ANTHROPIC: to_anthropic,
+    from_resp = {RESPONSES: lambda x: x, ANTHROPIC: to_anthropic, CLAUDE_CODE: to_anthropic,
                  CHAT: responses_to_chat, COPILOT: responses_to_chat}.get(dst)
     return from_resp(to_resp(items)) if to_resp and from_resp else None
 

@@ -22,6 +22,8 @@ def config_of(settings: dict) -> dict:
 def label(config: dict) -> str:
     if config.get("provider") == providers.COPILOT:
         return "GitHub Copilot"
+    if config.get("provider") == providers.CLAUDE_CODE:
+        return "Claude plan"
     if config.get("gateway"):
         return "Gateway"
     name, base, env = identity(config)[:3]
@@ -95,6 +97,10 @@ def credential(config: dict) -> dict:
         from freehand.runtime import copilot
         return {"source": "sign-in" if copilot.ready() else "", "variable": "COPILOT_GITHUB_TOKEN",
                 "ready": copilot.ready(), "saved": False}
+    if prov.name == providers.CLAUDE_CODE:
+        from freehand.runtime import claudecode
+        ready = claudecode.ready()
+        return {"source": "sign-in" if ready else "", "variable": "", "ready": ready, "saved": False}
     mode = config.get("auth") or "auto"
     if mode == "google":                                    # Vertex AI: the Google Cloud sign-in, never a saved key
         ready = auth.google_problem() is None
@@ -143,6 +149,7 @@ def overview() -> dict:
         {"id": "custom", "name": "Custom compatible service", "config": {"provider": providers.CHAT,
          "auth": "api_key"}},
         {"id": "copilot", "name": "GitHub Copilot", "config": {"provider": providers.COPILOT, "auth": "auto"}},
+        {"id": "claude", "name": "Claude plan (Claude Code)", "config": {"provider": providers.CLAUDE_CODE}},
         {"id": "chatgpt", "name": "ChatGPT sign-in", "config": {"provider": providers.RESPONSES,
          "auth": "chatgpt"}},
         {"id": "ollama", "name": "Ollama (local)", "config": {"provider": providers.CHAT,
@@ -167,6 +174,10 @@ def validate(config: Any) -> dict:
                 and not config.get("request_extra") and not config.get("max_output_tokens")
                 and (config.get("api_base") or providers.Copilot.api_base)
                 .rstrip("/") == providers.Copilot.api_base, "Copilot uses the official SDK sign-in, not a custom API.")
+    if config["provider"] == providers.CLAUDE_CODE:
+        require(not config.get("gateway") and not config.get("request_extra") and not config.get("max_output_tokens")
+                and config.get("auth") in (None, "auto") and not config.get("api_key_env")
+                and not config.get("api_base"), "A Claude plan connection uses Claude Code's sign-in, not an API.")
     if config.get("auth") == "google":
         require(config["provider"] in (providers.CHAT, providers.ANTHROPIC) and not config.get("gateway"),
                 "The Google Cloud sign-in is for Vertex AI's Chat Completions or Claude.")
@@ -241,6 +252,8 @@ def mutate(request: dict) -> dict:
         require(key is None or isinstance(key, str) and 0 < len(key.strip()) <= 20000, "Invalid API key.")
         require(not (key or request.get("remove_key")) or config["provider"] != providers.COPILOT,
                 "Use GitHub Copilot sign-in instead of saving an API key.")
+        require(not (key or request.get("remove_key")) or config["provider"] != providers.CLAUDE_CODE,
+                "Use `freehand login claude` instead of saving an API key.")
         require(not (key and request.get("remove_key")), "Choose either replacing or removing the key.")
     models = clean_models(request.get("models")) if operation == "models" else None
     if operation == "models":
@@ -260,7 +273,8 @@ def mutate(request: dict) -> dict:
             # Custom connections get isolated credentials unless the person explicitly shares a variable (and those
             # signed by a sign-in, Copilot's or Google's, take none).
             if (not config.get("api_key_env") and not config.get("gateway") and cid != "current"
-                    and config["provider"] != providers.COPILOT and config.get("auth") != "google"):
+                    and config["provider"] not in (providers.COPILOT, providers.CLAUDE_CODE)
+                    and config.get("auth") != "google"):
                 config["api_key_env"] = f"FREEHAND_CONNECTION_{cid.upper()}_API_KEY"
             previous = profiles.get(cid)
             check_required = (previous is None or identity(previous["config"]) != identity(config)

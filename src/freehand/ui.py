@@ -223,7 +223,7 @@ def key_text(env: str) -> str:
         env and providers.api_key(env) else ""
 
 
-PLAN_SERVICES = ("ChatGPT plan", "GitHub Copilot")      # subscriptions: paid by the month, not by the token
+PLAN_SERVICES = ("ChatGPT plan", "GitHub Copilot", "Claude plan")      # subscriptions: paid by the month, not by the token
 
 
 def service_text(cfg: dict[str, Any], kind: str = "") -> str:
@@ -237,6 +237,8 @@ def service_text(cfg: dict[str, Any], kind: str = "") -> str:
         own = ""
     if provider == providers.COPILOT:
         return "GitHub Copilot"
+    if provider == providers.CLAUDE_CODE:
+        return "Claude plan"
     if base and own and base != own:
         # a server of the person's own is one service whichever API it is spoken to in: a gateway that serves GPT
         # and Claude is not three
@@ -266,6 +268,8 @@ def plan_text(agent: Agent) -> str:
         return f"Anthropic API{via} · {key}" if key else "Anthropic API · no key: freehand login anthropic"
     if provider == providers.COPILOT:
         return "Using GitHub Copilot subscription (official SDK)"
+    if provider == providers.CLAUDE_CODE:
+        return "Using Claude plan (through Claude Code)"
     if provider == "openai-chat":
         return f"{agent.cfg.get('api_base') or 'set api_base'} · {key_text(env) or 'no API key'}"
     kind = agent.meta.get("auth") or ""
@@ -2540,7 +2544,8 @@ class Interactive:
                 ("Paste an OpenAI API key", "kept in auth.json, never shown"),
                 ("Paste an Anthropic API key", "for Claude models; kept the same way"),
                 ("Another service: OpenRouter, DeepSeek, Gemini…", "paste its API key; or a gateway or local server"),
-                ("Continue with GitHub Copilot", "your Copilot subscription; requires the optional official SDK")]
+                ("Continue with GitHub Copilot", "your Copilot subscription; requires the optional official SDK"),
+                ("Continue with Claude", "your Pro or Max plan, through the Claude Code CLI")]
         pick = self.select("Set up Freehand" if missing else "Sign in", rows, filterable=False,
                            subtitle=("Nothing to sign requests with yet. " if missing else "")
                            + "Pick how the model is reached; /login brings this list back.")
@@ -2567,6 +2572,12 @@ class Interactive:
         if pick == 4:
             import argparse
             cli.login_copilot(argparse.Namespace(no_browser=False, default=True))
+        elif pick == 5:
+            import argparse
+            cli.login_claude(argparse.Namespace(default=True))
+            if self.log is not None:              # Claude Code's sign-in may have left the alternate screen
+                sys.stdout.write("\x1b[?1049h")
+                sys.stdout.flush()
         elif pick == 0:
             self.login_chatgpt()
         elif pick in (1, 2):
@@ -3077,6 +3088,9 @@ def warm_models(cfg: dict[str, Any]) -> None:
 
 def _fetch_models(cfg: dict[str, Any]) -> list[str]:
     provider = str(cfg.get("provider") or "openai-responses")
+    if provider == providers.CLAUDE_CODE:
+        from freehand.runtime import claudecode
+        return list(claudecode.MODELS)
     if provider == providers.COPILOT:
         from freehand.runtime import copilot
         result = copilot.invoke("models")
